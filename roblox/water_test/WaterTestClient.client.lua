@@ -15,6 +15,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local WaterPath = require(ReplicatedStorage:WaitForChild("WaterPath"))
 local Floating = require(ReplicatedStorage:WaitForChild("Floating"))
+local Ragdoll = require(ReplicatedStorage:WaitForChild("Ragdoll"))
 local command = ReplicatedStorage:WaitForChild("WaterTestCommand")
 local root = workspace:WaitForChild("WaterTest")
 local player = Players.LocalPlayer
@@ -23,7 +24,13 @@ local FOAM_COUNT = 360
 local SEGMENTS_AHEAD, SEGMENTS_BEHIND = 4, 1 -- foam only near the camera
 local FOAM_LIFT = 0.06                        -- studs above the surface
 local CLIMB_RANGE = 18                        -- how close to the mattress you must be to climb on
-local SWEPT_DEPTH = 0.8                       -- how far under the surface a swept body floats
+
+-- floating ragdoll: each body part floats on its own, so the body tumbles naturally
+local BODY_BUOYANCY = 1.05   -- limbs: just floats, mostly underwater
+local CORE_BUOYANCY = 1.6    -- torso + head: floats higher, keeps the body near the surface
+local BODY_FLOW_GRIP = 1.0   -- how strongly the current drags body parts along
+local BODY_DAMPING = 2       -- less bouncing at the surface
+local CORE_PARTS = { Head = true, Torso = true, UpperTorso = true, LowerTorso = true, HumanoidRootPart = true }
 
 -------------------------------------------------------------------- path
 local ready = false
@@ -122,11 +129,14 @@ local function getRig()
 end
 
 local function setSwept(on)
-	local hrp, humanoid = getRig()
+	local character = player.Character
+	local _, humanoid = getRig()
 	if on == swept or not humanoid then
 		return
 	end
 	swept = on
+	Ragdoll.set(character, on)        -- instantly here...
+	command:FireServer("ragdoll", on) -- ...and for everyone else
 	if on then
 		-- no control: the current is too strong to swim against
 		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
@@ -138,6 +148,32 @@ end
 player.CharacterAdded:Connect(function()
 	swept = false
 end)
+
+-- every body part floats and gets dragged by the current on its own
+local function floatBody(dt, now)
+	local g = workspace.Gravity
+	for _, part in ipairs(player.Character:GetChildren()) do
+		if part:IsA("BasePart") then
+			local s = WaterPath.sample(part.Position)
+			if s then
+				local surface = Floating.surfaceHeight(s, part.Position, now)
+				local h = math.max(part.Size.Y, 1)
+				local underwater = math.clamp((surface - (part.Position.Y - h / 2)) / h, 0, 1)
+				if underwater > 0 then
+					local buoyancy = if CORE_PARTS[part.Name] then CORE_BUOYANCY else BODY_BUOYANCY
+					local v = part:GetVelocityAtPosition(part.Position)
+					local flow = s.direction * s.speed
+					local force = Vector3.new(
+						(flow.X - v.X) * BODY_FLOW_GRIP,
+						g * buoyancy - v.Y * BODY_DAMPING,
+						(flow.Z - v.Z) * BODY_FLOW_GRIP
+					) * (part.Mass * underwater)
+					part:ApplyImpulseAtPosition(force * dt, part.Position)
+				end
+			end
+		end
+	end
+end
 
 local function updateSwept(dt, now)
 	local hrp, humanoid = getRig()
@@ -153,13 +189,7 @@ local function updateSwept(dt, now)
 		setSwept(true)
 	end
 	if swept then
-		-- carried by the current, held just under the surface
-		local v = hrp.AssemblyLinearVelocity
-		local flow = s.direction * s.speed
-		local k = math.min(1, dt * 2.5)
-		local vy = (surface - SWEPT_DEPTH - hrp.Position.Y) * 5
-		hrp.AssemblyLinearVelocity = Vector3.new(v.X + (flow.X - v.X) * k, vy, v.Z + (flow.Z - v.Z) * k)
-		hrp.AssemblyAngularVelocity = hrp.AssemblyAngularVelocity * 0.9
+		floatBody(dt, now)
 	end
 end
 
@@ -187,7 +217,11 @@ RunService.Heartbeat:Connect(function(dt)
 	local obstacles = root:FindFirstChild("Cars")
 	for _, part in ipairs(CollectionService:GetTagged("Floats")) do
 		if part:GetAttribute("SimulatedBy") == player.UserId then
-			Floating.step(part, dt, now, obstacles)
+			local nudge = Floating.step(part, dt, now, obstacles)
+			if nudge and not swept and player.Character then
+				-- mattress got un-stuck by a nudge: take the rider with it
+				player.Character:PivotTo(player.Character:GetPivot() + nudge)
+			end
 		end
 	end
 
@@ -198,6 +232,13 @@ RunService.Heartbeat:Connect(function(dt)
 		focusSeg = here.segment
 	end
 	updateFoam(dt, now)
+end)
+
+-- the server put us back on the mattress (someone pressed R / new path)
+command.OnClientEvent:Connect(function(action)
+	if action == "placed" then
+		setSwept(false)
+	end
 end)
 
 -------------------------------------------------------------------- controls + hint

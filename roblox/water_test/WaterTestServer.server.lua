@@ -15,6 +15,7 @@ local ServerStorage = game:GetService("ServerStorage")
 
 local WaterPath = require(ReplicatedStorage:WaitForChild("WaterPath"))
 local Floating = require(ReplicatedStorage:WaitForChild("Floating"))
+local Ragdoll = require(ReplicatedStorage:WaitForChild("Ragdoll"))
 
 -------------------------------------------------------------------- settings
 local CONFIG = {
@@ -320,8 +321,10 @@ local function placeCharacter(player, index)
 	local m = getMattress()
 	local character = player.Character
 	if character then
+		Ragdoll.set(character, false)
 		local offset = CFrame.new(((index or 1) - 1) % 3 * 4 - 4, m.Size.Y / 2 + 3, 0)
 		character:PivotTo(m.CFrame * offset)
+		command:FireClient(player, "placed") -- client stops floating / ragdolling
 	end
 end
 
@@ -396,8 +399,12 @@ local function generate(rider)
 end
 
 local lastRegen = 0
-command.OnServerEvent:Connect(function(player, action)
-	if action == "reset" then
+command.OnServerEvent:Connect(function(player, action, value)
+	if action == "ragdoll" then
+		if typeof(value) == "boolean" and player.Character then
+			Ragdoll.set(player.Character, value)
+		end
+	elseif action == "reset" then
 		resetMattress(player)
 	elseif action == "regen" and os.clock() - lastRegen > 3 then
 		lastRegen = os.clock()
@@ -406,7 +413,8 @@ command.OnServerEvent:Connect(function(player, action)
 end)
 
 Players.PlayerAdded:Connect(function(player)
-	player.CharacterAdded:Connect(function()
+	player.CharacterAdded:Connect(function(character)
+		Ragdoll.setup(character)
 		task.wait(0.5)
 		local m = getMattress()
 		if m:GetAttribute("SimulatedBy") == 0 then

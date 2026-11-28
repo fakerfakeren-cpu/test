@@ -24,7 +24,16 @@ Floating.Config = {
 	BankAccel = 45,         -- pushes away from the building walls
 	ObstacleRadius = 10,    -- studs of "pillow" water around fixed obstacles
 	ObstacleAccel = 90,     -- pushes around fixed obstacles instead of pinning
+
+	-- un-sticking: catches anything the steering above misses
+	UnstickAfter = 0.4,     -- seconds moving much slower than the current = stuck
+	UnstickAccel = 140,     -- sideways shove while stuck (flips side every 1.2 s)
+	UnstickLift = 35,       -- small hop to get over low edges
+	UnstickTeleportAfter = 3, -- still stuck after this long: nudge it into open water
+	UnstickTeleportDistance = 6,
 }
+
+local stuckState = setmetatable({}, { __mode = "k" })
 
 local function flat(v)
 	return Vector3.new(v.X, 0, v.Z)
@@ -128,6 +137,38 @@ function Floating.step(part, dt, now, obstacles)
 		end
 	end
 
+	-- stuck detection: moving much slower than the water for a while
+	local st = stuckState[part]
+	if not st then
+		st = { time = 0, age = 0 }
+		stuckState[part] = st
+	end
+	st.age += dt -- grace period: newly spawned things are still speeding up
+	local forwardSpeed = part.AssemblyLinearVelocity:Dot(fwd)
+	if st.age > 1.5 and s.speed > 8 and forwardSpeed < s.speed * 0.25 then
+		st.time += dt
+	else
+		st.time = math.max(0, st.time - dt * 2)
+	end
+
+	local teleportOffset = nil
+	if st.time > C.UnstickAfter then
+		-- head for the middle of the river first; if that side is blocked,
+		-- alternate sides every 1.2 s
+		local towardMiddle = if s.lateral > 0 then -1 else 1
+		local flip = math.floor((st.time - C.UnstickAfter) / 1.2) % 2 == 1
+		local dirSign = if flip then -towardMiddle else towardMiddle
+		accel += right * (dirSign * C.UnstickAccel) + Vector3.yAxis * C.UnstickLift
+
+		if st.time > C.UnstickTeleportAfter then
+			teleportOffset = right * (towardMiddle * C.UnstickTeleportDistance) + Vector3.new(0, 2, 0)
+			part.CFrame = part.CFrame + teleportOffset
+			part.AssemblyLinearVelocity = fwd * (s.speed * 0.5)
+			part.AssemblyAngularVelocity = Vector3.zero
+			st.time = 0
+		end
+	end
+
 	part:ApplyImpulse(accel * mass * dt)
 
 	-- random spin + spin damping
@@ -135,6 +176,9 @@ function Floating.step(part, dt, now, obstacles)
 	local inertia = mass * (size.X ^ 2 + size.Y ^ 2 + size.Z ^ 2) / 12
 	local spin = C.SpinAccel * sf * math.noise(pos.X / 30, pos.Z / 30, now * 0.7 + 50) * 2
 	part:ApplyAngularImpulse((Vector3.yAxis * spin - part.AssemblyAngularVelocity * C.SpinDamping) * inertia * dt)
+
+	-- if it was nudged, the caller can move riders by the same amount
+	return teleportOffset
 end
 
 return Floating
