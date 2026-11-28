@@ -1,0 +1,7 @@
+newmtl AirMattressMtl
+Ka 1 1 1
+Kd 1 1 1
+Ks 0.05 0.05 0.05
+Ns 20
+d 1
+map_Kd AirMattress_blue.png
