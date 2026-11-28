@@ -24,6 +24,8 @@ SEG_PER_TUBE = 4                 # cross-section segments per tube
 VALLEY_TOP, VALLEY_BOT = 0.075, 0.025  # valley depth as fraction of height
 X_INTERIOR_STEP = 1.4            # studs between interior lengthwise samples
 TEX = 1024
+GRAIN, BLOTCH = 0.012, 0.015    # texture noise: fine grain / large blotches
+WELD_W = 0.12                    # width of the weld lines between tubes (studs)
 
 A, B = LENGTH / 2, WIDTH / 2
 TUBE_W = WIDTH / TUBES
@@ -215,26 +217,26 @@ def paint(top_rgb, side_rgb, bot_rgb):
         c = np.broadcast_to(base, s.shape + (3,)).copy()
         if top_side:
             side = np.array(side_rgb, float)
-            k = smoothstep(flock_edge - aa, flock_edge + aa, s)[..., None]
+            k = smoothstep(flock_edge - 3 * aa, flock_edge + 3 * aa, s)[..., None]
             c = side * (1 - k) + c * k
             # crest sheen + weld valley shadow
-            c *= (1 + 0.10 * (crest ** 3 * fade)[..., None])
-            weld = np.exp(-((1 - np.abs(t)) * TUBE_W / 0.07) ** 2)
+            c *= (1 + 0.07 * (crest ** 2 * fade)[..., None])
+            weld = np.exp(-((1 - np.abs(t)) * TUBE_W / WELD_W) ** 2)
             c *= (1 - valley_ao * (vl ** 4 * fade)[..., None]
-                  - 0.22 * (weld * fade)[..., None])
+                  - 0.14 * (weld * fade)[..., None])
             # stitched border line where the flock meets the vinyl
-            seam = np.exp(-((s - flock_edge - 0.10) / 0.035) ** 2)
-            c = c * (1 - 0.25 * seam[..., None])
+            seam = np.exp(-((s - flock_edge - 0.10) / 0.06) ** 2)
+            c = c * (1 - 0.15 * seam[..., None])
         else:
-            weld = np.exp(-((1 - np.abs(t)) * TUBE_W / 0.07) ** 2)
-            c *= (1 - 0.25 * (weld * fade)[..., None])
+            weld = np.exp(-((1 - np.abs(t)) * TUBE_W / WELD_W) ** 2)
+            c *= (1 - 0.12 * (weld * fade)[..., None])
         # side weld seam at the equator
-        eq = np.exp(-(s / 0.06) ** 2)
-        c = c * (1 - 0.45 * eq[..., None])
+        eq = np.exp(-(s / 0.10) ** 2)
+        c = c * (1 - 0.30 * eq[..., None])
         # fine flock / vinyl grain
         n = value_noise(s.shape, 3, 1 if top_side else 2) - 0.5
         n2 = value_noise(s.shape, 24, 3 if top_side else 4) - 0.5
-        c *= (1 + (0.06 if top_side else 0.04) * n + 0.05 * n2)[..., None]
+        c *= (1 + GRAIN * n + BLOTCH * n2)[..., None]
         return c
 
     top = layer(top_rgb, RIM_W * 0.30, 0.22, True)
@@ -252,7 +254,7 @@ def paint(top_rgb, side_rgb, bot_rgb):
 
     img = np.vstack([top, bot])  # top half of image = v in [0.5, 1]
     img = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
-    return img.filter(ImageFilter.GaussianBlur(0.4))
+    return img.filter(ImageFilter.GaussianBlur(0.8))
 
 
 # ---------------------------------------------------------------- export
