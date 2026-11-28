@@ -1,9 +1,8 @@
 -- WaterTestServer (Script) -> put in ServerScriptService
 --
 -- TEST SCAFFOLD: builds a random flooded street (water, street floor, buildings,
--- sunken cars), floats tagged parts on it, pushes them with the current, and
--- spawns drifting debris. Press R in game to reset onto the mattress, G to
--- generate a new random path.
+-- cars), floats debris on it, and hands the mattress's physics to the player
+-- riding it. Press R in game to reset onto the mattress, G for a new path.
 --
 -- Optional: put your mattress MeshPart in ServerStorage named "AirMattress".
 -- Without it a blue placeholder block is used.
@@ -15,29 +14,28 @@ local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
 
 local WaterPath = require(ReplicatedStorage:WaitForChild("WaterPath"))
+local Floating = require(ReplicatedStorage:WaitForChild("Floating"))
 
 -------------------------------------------------------------------- settings
 local CONFIG = {
 	Seed = 0,               -- 0 = new random path each time; any other number = same path every time
 	Sections = 28,          -- how many street sections to generate
-	BaseSpeed = 22,         -- normal current speed (studs/second)
+	BaseSpeed = 40,         -- normal current speed (studs/second)
 	StartHeight = 20,       -- water surface height at the start
-	WaterDepth = 8,         -- street floor is this far below the surface
+	WaterDepth = 10,        -- street floor is this far below the surface
+
+	StreetWidth = { 60, 85 },
+	AlleyWidth = 40,
 
 	-- chance of each section type (the rest are normal streets with a turn)
 	WaterfallChance = 0.10,
 	RapidChance = 0.18,
-	AlleyChance = 0.15,
+	AlleyChance = 0.12,
 
-	CarsPerSection = { 0, 2 },  -- min / max sunken cars per section
-	DebrisEvery = 2.5,          -- seconds between debris spawns
-	MaxDebris = 40,
-
-	-- floating feel
-	FloatDepthRatio = 0.35, -- how deep things sit, as a fraction of their height
-	VerticalDamping = 3,    -- higher = less bobbing
-	FlowGrip = 1.2,         -- how quickly the current drags things to its speed
-	SpinDamping = 1.5,      -- higher = less spinning
+	CarsPerSection = { 0, 3 },  -- min / max cars per section
+	FloatingCarChance = 0.5,    -- the rest are stuck to the street (fixed obstacles)
+	DebrisEvery = 1.5,          -- seconds between debris spawns
+	MaxDebris = 50,
 }
 
 local WATER_COLOR = Color3.fromRGB(62, 96, 84)
@@ -68,10 +66,24 @@ local function makePart(props)
 	p.Anchored = true
 	p.TopSurface = Enum.SurfaceType.Smooth
 	p.BottomSurface = Enum.SurfaceType.Smooth
+	local parent = props.Parent
 	for k, v in pairs(props) do
-		p[k] = v
+		if k ~= "Parent" then
+			p[k] = v
+		end
 	end
+	p.Parent = parent
 	return p
+end
+
+-- simulatedBy: a Player whose client runs this part's physics, or nil for the server
+local function makeFloater(part, simulatedBy)
+	part.Anchored = false
+	CollectionService:AddTag(part, FLOATS_TAG)
+	part:SetAttribute("SimulatedBy", if simulatedBy then simulatedBy.UserId else 0)
+	pcall(function()
+		part:SetNetworkOwner(simulatedBy)
+	end)
 end
 
 -------------------------------------------------------------------- path generation
@@ -83,40 +95,40 @@ local function generatePath(rng)
 	local list = {}
 	local pos = Vector3.new(0, CONFIG.StartHeight, 0)
 	local heading = 0
-	local width = 44
+	local width = CONFIG.StreetWidth[2]
 	local function add(p, w, s)
 		table.insert(list, { position = p, width = w, speed = s })
 	end
 
-	-- calm starting pool
-	add(pos, width, CONFIG.BaseSpeed * 0.5)
-	pos = pos + heading2dir(heading) * 60
-	add(pos, width, CONFIG.BaseSpeed * 0.7)
+	-- short calm start so you can get on
+	add(pos, width, CONFIG.BaseSpeed * 0.4)
+	pos = pos + heading2dir(heading) * 50
+	add(pos, width, CONFIG.BaseSpeed * 0.8)
 
 	for i = 1, CONFIG.Sections do
 		local roll = rng:NextNumber()
 		local fwd = heading2dir(heading)
 		if i > 2 and roll < CONFIG.WaterfallChance then
 			-- waterfall: steep drop, then a run-out to land in
-			pos = pos + fwd * 6 - Vector3.new(0, rng:NextNumber(8, 14), 0)
-			add(pos, width, CONFIG.BaseSpeed * 1.6)
-			pos = pos + fwd * 35
+			pos = pos + fwd * 8 - Vector3.new(0, rng:NextNumber(8, 14), 0)
+			add(pos, width, CONFIG.BaseSpeed * 1.5)
+			pos = pos + fwd * 45
 			add(pos, width, CONFIG.BaseSpeed)
 		elseif roll < CONFIG.WaterfallChance + CONFIG.RapidChance then
-			-- rapid: a downhill street, the current speeds up
-			local len = rng:NextNumber(60, 90)
+			-- rapid: a downhill street, the current speeds up a lot
+			local len = rng:NextNumber(80, 120)
 			pos = pos + fwd * len - Vector3.new(0, len * rng:NextNumber(0.12, 0.2), 0)
-			add(pos, width * 0.85, CONFIG.BaseSpeed * 1.8)
+			add(pos, width * 0.85, CONFIG.BaseSpeed * 1.7)
 		elseif roll < CONFIG.WaterfallChance + CONFIG.RapidChance + CONFIG.AlleyChance then
-			-- narrow alley: squeezes the flow, faster
-			pos = pos + fwd * rng:NextNumber(40, 60)
-			add(pos, 26, CONFIG.BaseSpeed * 1.5)
+			-- narrower street: squeezes the flow, faster
+			pos = pos + fwd * rng:NextNumber(50, 70)
+			add(pos, CONFIG.AlleyWidth, CONFIG.BaseSpeed * 1.4)
 		else
 			-- normal street with a turn (kept within +-70 deg so it never loops back)
 			heading = math.clamp(heading + math.rad(rng:NextNumber(-35, 35)), -math.rad(70), math.rad(70))
-			width = rng:NextNumber(34, 52)
-			pos = pos + heading2dir(heading) * rng:NextNumber(45, 75)
-			add(pos, width, CONFIG.BaseSpeed * rng:NextNumber(0.85, 1.15))
+			width = rng:NextNumber(CONFIG.StreetWidth[1], CONFIG.StreetWidth[2])
+			pos = pos + heading2dir(heading) * rng:NextNumber(60, 100)
+			add(pos, width, CONFIG.BaseSpeed * rng:NextNumber(0.9, 1.2))
 		end
 	end
 	return list
@@ -143,22 +155,20 @@ end
 
 local function buildStrip(folder, a, b, extA, extB, yOffset, thickness, props)
 	local ab = b.position - a.position
-	local len = ab.Magnitude
 	local dir = ab.Unit
 	local center = (a.position + b.position) / 2 + dir * ((extB - extA) / 2)
-	local cf = CFrame.lookAt(center, center + dir) * CFrame.new(0, yOffset - thickness / 2, 0)
-	local p = makePart(props)
-	p.Size = Vector3.new(math.max(a.width, b.width), thickness, len + extA + extB)
-	p.CFrame = cf
-	p.Parent = folder
-	return p
+	props.Size = Vector3.new(math.max(a.width, b.width), thickness, ab.Magnitude + extA + extB)
+	props.CFrame = CFrame.lookAt(center, center + dir) * CFrame.new(0, yOffset - thickness / 2, 0)
+	props.Parent = folder
+	return makePart(props)
 end
 
 local function buildStreet(wps, rng)
 	local waterFolder = newFolder("Water")
 	local floorFolder = newFolder("Floor")
 	local buildingFolder = newFolder("Buildings")
-	local carFolder = newFolder("Cars")
+	local carFolder = newFolder("Cars")              -- fixed obstacles (Floating steers around these)
+	local floatingCarFolder = newFolder("FloatingCars")
 
 	for i = 1, #wps - 1 do
 		local a, b = wps[i], wps[i + 1]
@@ -193,7 +203,7 @@ local function buildStreet(wps, rng)
 			for _, side in ipairs({ -1, 1 }) do
 				local s = 0
 				while s < L do
-					local blockLen = math.min(rng:NextNumber(12, 24), L - s)
+					local blockLen = math.min(rng:NextNumber(14, 28), L - s)
 					if blockLen < 6 then
 						break
 					end
@@ -217,21 +227,30 @@ local function buildStreet(wps, rng)
 				end
 			end
 
-			-- sunken cars sticking out of the water
-			if i >= 2 and L >= 30 then
+			-- cars: some stuck on the street (obstacles), some floating and drifting slower
+			-- than the current, so you catch up and bump into them
+			if i >= 3 and L >= 30 then
 				for _ = 1, rng:NextInteger(CONFIG.CarsPerSection[1], CONFIG.CarsPerSection[2]) do
-					local t = rng:NextNumber(0.2, 0.8)
-					local pos, _, width = WaterPath.pointAt(i, t, 0)
-					local lateral = rng:NextNumber(-1, 1) * math.max(0, width / 2 - 7)
-					pos = WaterPath.pointAt(i, t, lateral)
-					makePart({
-						Name = "Car",
+					local t = rng:NextNumber(0.15, 0.85)
+					local _, _, width = WaterPath.pointAt(i, t, 0)
+					local lateral = rng:NextNumber(-1, 1) * math.max(0, width / 2 - 10)
+					local pos = WaterPath.pointAt(i, t, lateral)
+					local floating = rng:NextNumber() < CONFIG.FloatingCarChance
+					local car = makePart({
+						Name = if floating then "FloatingCar" else "Car",
 						Size = Vector3.new(7, 4.5, 14),
-						CFrame = CFrame.new(pos - Vector3.new(0, 1.2, 0)) * CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0),
+						CFrame = CFrame.new(pos - Vector3.new(0, if floating then 2 else 1.6, 0))
+							* CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0),
 						Color = Color3.fromHSV(rng:NextNumber(), 0.55, 0.6),
 						Material = Enum.Material.Metal,
-						Parent = carFolder,
+						Parent = if floating then floatingCarFolder else carFolder,
 					})
+					if floating then
+						car.CustomPhysicalProperties = PhysicalProperties.new(0.5, 0.4, 0.3)
+						car:SetAttribute("FloatDepth", car.Size.Y * 0.7) -- rides low, mostly sunk
+						car:SetAttribute("FlowGrip", 0.35)               -- drifts slower than the water
+						makeFloater(car, nil)
+					end
 				end
 			end
 		end
@@ -258,68 +277,15 @@ local function buildStreet(wps, rng)
 	spawn.Parent = dockFolder
 end
 
--------------------------------------------------------------------- floating + current
-local function makeFloater(part)
-	part.Anchored = false
-	if part:GetAttribute("FloatDepth") == nil then
-		part:SetAttribute("FloatDepth", part.Size.Y * CONFIG.FloatDepthRatio)
-	end
-	CollectionService:AddTag(part, FLOATS_TAG)
-	-- server simulates floaters so the forces below always apply (fine for testing;
-	-- real game should give the driver ownership for responsive controls)
-	pcall(function()
-		part:SetNetworkOwner(nil)
-	end)
-end
-
-local function floatPoints(part)
-	local sx, sy, sz = part.Size.X * 0.42, -part.Size.Y / 2, part.Size.Z * 0.42
-	local cf = part.CFrame
-	return {
-		cf * Vector3.new(sx, sy, sz),
-		cf * Vector3.new(-sx, sy, sz),
-		cf * Vector3.new(sx, sy, -sz),
-		cf * Vector3.new(-sx, sy, -sz),
-		cf * Vector3.new(0, sy, 0),
-	}
-end
-
-local function stepFloater(part, dt)
-	if part.Anchored or not part:IsDescendantOf(workspace) then
-		return
-	end
-	local mass = part.AssemblyMass
-	local floatDepth = part:GetAttribute("FloatDepth") or 1
-	local points = floatPoints(part)
-	local share = 1 / #points
-	local anyWet = false
-
-	for _, p in ipairs(points) do
-		local s = WaterPath.sample(p)
-		if s and p.Y < s.height then
-			anyWet = true
-			local submerged = math.min((s.height - p.Y) / floatDepth, 2.5)
-			local v = part:GetVelocityAtPosition(p)
-			-- buoyancy (balances gravity when sitting at FloatDepth) + bob damping
-			local up = mass * workspace.Gravity * share * submerged - v.Y * mass * CONFIG.VerticalDamping * share
-			-- current: drag horizontal velocity toward the flow velocity
-			local flowVel = s.direction * s.speed
-			local grip = mass * CONFIG.FlowGrip * share * math.min(submerged, 1)
-			local push = Vector3.new((flowVel.X - v.X) * grip, up, (flowVel.Z - v.Z) * grip)
-			part:ApplyImpulseAtPosition(push * dt, p)
-		end
-	end
-
-	if anyWet then
-		local size = part.Size
-		local inertia = mass * (size.X ^ 2 + size.Y ^ 2 + size.Z ^ 2) / 12
-		part:ApplyAngularImpulse(-part.AssemblyAngularVelocity * inertia * CONFIG.SpinDamping * dt)
-	end
-end
-
+-------------------------------------------------------------------- server-side floating
 RunService.Heartbeat:Connect(function(dt)
+	local now = workspace:GetServerTimeNow()
+	local obstacles = root:FindFirstChild("Cars")
 	for _, part in ipairs(CollectionService:GetTagged(FLOATS_TAG)) do
-		stepFloater(part, dt)
+		-- parts handed to a player's client are simulated there instead
+		if part:GetAttribute("SimulatedBy") == 0 then
+			Floating.step(part, dt, now, obstacles)
+		end
 	end
 end)
 
@@ -343,8 +309,10 @@ local function getMattress()
 			Material = Enum.Material.SmoothPlastic,
 		})
 	end
+	mattress.Name = "AirMattress"
+	-- light, slippery and bouncy: glances off things instead of sticking
+	mattress.CustomPhysicalProperties = PhysicalProperties.new(0.3, 0.25, 0.5, 1, 1)
 	mattress.Parent = root
-	makeFloater(mattress)
 	return mattress
 end
 
@@ -357,14 +325,18 @@ local function placeCharacter(player, index)
 	end
 end
 
-local function resetMattress()
+-- rider: the player whose computer will simulate the mattress (nil = first player)
+local function resetMattress(rider)
+	rider = rider or Players:GetPlayers()[1]
 	local m = getMattress()
-	local pos, dir = WaterPath.pointAt(1, 0.35, 0)
+	local pos, dir = WaterPath.pointAt(1, 0.4, 0)
+	local p = pos + Vector3.new(0, 1, 0)
 	-- long side along the flow
-	m.CFrame = CFrame.lookAt(pos + Vector3.new(0, 1, 0), pos + Vector3.new(0, 1, 0) + flat(dir)) * CFrame.Angles(0, math.pi / 2, 0)
+	m.Anchored = true
+	m.CFrame = CFrame.lookAt(p, p + flat(dir)) * CFrame.Angles(0, math.pi / 2, 0)
 	m.AssemblyLinearVelocity = Vector3.zero
 	m.AssemblyAngularVelocity = Vector3.zero
-	makeFloater(m)
+	makeFloater(m, rider)
 	for i, player in ipairs(Players:GetPlayers()) do
 		placeCharacter(player, i)
 	end
@@ -386,15 +358,14 @@ local function spawnDebris(rng)
 		CustomPhysicalProperties = PhysicalProperties.new(0.45, 0.5, 0.3),
 		Parent = root,
 	})
-	makeFloater(part)
+	makeFloater(part, nil)
 	table.insert(debris, { part = part, born = os.clock() })
 end
 
 local function cleanupDebris(all)
 	for i = #debris, 1, -1 do
 		local d = debris[i]
-		local gone = not d.part.Parent
-		if all or gone or d.part.Position.Y < lowestY - 40 or os.clock() - d.born > 180 then
+		if all or not d.part.Parent or d.part.Position.Y < lowestY - 40 or os.clock() - d.born > 180 then
 			if d.part.Parent then
 				d.part:Destroy()
 			end
@@ -404,7 +375,7 @@ local function cleanupDebris(all)
 end
 
 -------------------------------------------------------------------- generate / commands
-local function generate()
+local function generate(rider)
 	local seed = CONFIG.Seed
 	if seed == 0 then
 		seed = math.random(1, 1073741823)
@@ -419,29 +390,48 @@ local function generate()
 	buildStreet(wps, rng)
 	cleanupDebris(true)
 	root:SetAttribute("Seed", seed)
-	root:SetAttribute("Path", WaterPath.encode(wps)) -- clients rebuild foam from this
-	resetMattress()
+	root:SetAttribute("Path", WaterPath.encode(wps)) -- clients rebuild foam + physics from this
+	resetMattress(rider)
 	print(("[WaterTest] generated path, seed %d, %d waypoints"):format(seed, #wps))
 end
 
 local lastRegen = 0
 command.OnServerEvent:Connect(function(player, action)
 	if action == "reset" then
-		resetMattress()
+		resetMattress(player)
 	elseif action == "regen" and os.clock() - lastRegen > 3 then
 		lastRegen = os.clock()
-		generate()
+		generate(player)
 	end
 end)
 
 Players.PlayerAdded:Connect(function(player)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.5)
+		local m = getMattress()
+		if m:GetAttribute("SimulatedBy") == 0 then
+			makeFloater(m, player) -- first player to arrive rides it
+		end
 		placeCharacter(player, #Players:GetPlayers())
 	end)
 end)
 
-generate()
+Players.PlayerRemoving:Connect(function(player)
+	local m = getMattress()
+	if m:GetAttribute("SimulatedBy") == player.UserId then
+		local others = Players:GetPlayers()
+		local nextRider = nil
+		for _, p in ipairs(others) do
+			if p ~= player then
+				nextRider = p
+				break
+			end
+		end
+		makeFloater(m, nextRider)
+	end
+end)
+
+generate(nil)
 
 local debrisRng = Random.new()
 task.spawn(function()
@@ -451,7 +441,7 @@ task.spawn(function()
 		spawnDebris(debrisRng)
 		local m = getMattress()
 		if m.Position.Y < lowestY - 40 then
-			resetMattress() -- fell off the end of the path
+			resetMattress(nil) -- fell off the end of the path
 		end
 	end
 end)

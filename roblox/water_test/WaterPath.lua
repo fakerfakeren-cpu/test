@@ -9,7 +9,11 @@ local WaterPath = {}
 
 WaterPath.waypoints = {} -- array of { position = Vector3, width = number, speed = number }
 
-local EDGE_MARGIN = 1.5 -- studs of slack beyond the water's edge
+-- Water counts as present this far beyond the nominal width. Must be generous:
+-- the visible water strips and buildings don't follow the width exactly
+-- (corners, narrowing alleys), and anything over visible water must float.
+-- The buildings are what actually bound the river.
+local EDGE_MARGIN = 12
 
 function WaterPath.setWaypoints(list)
 	WaterPath.waypoints = list
