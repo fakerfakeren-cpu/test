@@ -23,8 +23,14 @@ local CONFIG = {
 	Transparency = 0.3,
 	Reflectance = 0.2,
 
+	-- The see-through volume under the surface, so the water has depth
+	BodyColor = Color3.fromRGB(14, 62, 98),
+	BodyTransparency = 0.35,
+
 	UnderwaterTint = Color3.fromRGB(110, 175, 215),
 	UnderwaterBlur = 6,
+	UnderwaterFogColor = Color3.fromRGB(18, 70, 105),
+	UnderwaterVisibility = 70, -- studs you can see underwater
 }
 
 local folder = Instance.new("Folder")
@@ -39,6 +45,9 @@ local function destroySurface(water)
 		surfaces[water] = nil
 		if s.meshPart then
 			s.meshPart:Destroy()
+		end
+		if s.body then
+			s.body:Destroy()
 		end
 		if s.mesh then
 			s.mesh:Destroy()
@@ -131,9 +140,31 @@ local function buildSurface(water: BasePart)
 	meshPart.CFrame = top
 	meshPart.Parent = folder
 
+	-- Water body: same footprint, from the bottom up to just below the lowest wave trough,
+	-- so it never pokes through the moving surface.
+	local bodyTop = water.Size.Y * 0.5 - params.MaxAmplitude
+	local bodyHeight = bodyTop + water.Size.Y * 0.5
+	local body
+	if bodyHeight > 0.05 then
+		body = Instance.new("Part")
+		body.Name = water.Name .. "_Body"
+		body.Anchored = true
+		body.CanCollide = false
+		body.CanTouch = false
+		body.CanQuery = false
+		body.CastShadow = false
+		body.Material = Enum.Material.SmoothPlastic -- Glass is expensive on big translucent volumes
+		body.Color = CONFIG.BodyColor
+		body.Transparency = CONFIG.BodyTransparency
+		body.Size = Vector3.new(sx, bodyHeight, sz)
+		body.CFrame = water.CFrame * CFrame.new(0, bodyTop - bodyHeight * 0.5, 0)
+		body.Parent = folder
+	end
+
 	surfaces[water] = {
 		mesh = mesh,
 		meshPart = meshPart,
+		body = body,
 		verts = verts,
 		lx = lx,
 		lz = lz,
@@ -193,6 +224,48 @@ blur.Size = CONFIG.UnderwaterBlur
 blur.Enabled = false
 blur.Parent = Lighting
 
+-- Underwater fog. If the place has an Atmosphere, Roblox ignores Lighting fog, so we
+-- thicken the Atmosphere instead. Original values are restored when you surface.
+local wasUnderwater = false
+local saved = {}
+local function setUnderwater(on: boolean)
+	if on == wasUnderwater then
+		return
+	end
+	wasUnderwater = on
+	tint.Enabled = on
+	blur.Enabled = on
+	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+	if on then
+		if atmosphere then
+			saved.atmosphere = atmosphere
+			saved.density, saved.offset = atmosphere.Density, atmosphere.Offset
+			saved.color, saved.decay, saved.haze = atmosphere.Color, atmosphere.Decay, atmosphere.Haze
+			atmosphere.Density = 0.6
+			atmosphere.Offset = 0
+			atmosphere.Color = CONFIG.UnderwaterFogColor
+			atmosphere.Decay = CONFIG.UnderwaterFogColor
+			atmosphere.Haze = 2
+		else
+			saved.atmosphere = nil
+			saved.fogStart, saved.fogEnd, saved.fogColor = Lighting.FogStart, Lighting.FogEnd, Lighting.FogColor
+			Lighting.FogStart = 0
+			Lighting.FogEnd = CONFIG.UnderwaterVisibility
+			Lighting.FogColor = CONFIG.UnderwaterFogColor
+		end
+	else
+		local a = saved.atmosphere
+		if a then
+			if a.Parent then
+				a.Density, a.Offset = saved.density, saved.offset
+				a.Color, a.Decay, a.Haze = saved.color, saved.decay, saved.haze
+			end
+		elseif saved.fogEnd then
+			Lighting.FogStart, Lighting.FogEnd, Lighting.FogColor = saved.fogStart, saved.fogEnd, saved.fogColor
+		end
+	end
+end
+
 local accumulator = 0
 RunService.RenderStepped:Connect(function(dt)
 	local camera = workspace.CurrentCamera
@@ -205,8 +278,7 @@ RunService.RenderStepped:Connect(function(dt)
 	-- Underwater check every frame (cheap).
 	local water, params = Registry.findWaterAt(camPos)
 	local underwater = water ~= nil and camPos.Y < Registry.getSurfaceY(water, params, camPos.X, camPos.Z, t)
-	tint.Enabled = underwater
-	blur.Enabled = underwater
+	setUnderwater(underwater)
 
 	-- Mesh animation at a fixed rate.
 	accumulator += dt

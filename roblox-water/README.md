@@ -8,10 +8,10 @@ A water part for Roblox Studio with animated waves. Parts and players float on i
    `WaveMath`, `WaterRegistry`, `Buoyancy`. Paste the code from `src/ReplicatedStorage/WaterSystem/`.
 2. **ServerScriptService**: add a **Script** `WaterServer` and paste `WaterServer.server.lua` into it.
 3. **StarterPlayer > StarterPlayerScripts**: add a **LocalScript** `WaterVisuals` and paste `WaterVisuals.client.lua` into it.
-4. **StarterPlayer > StarterCharacterScripts**: add a **LocalScript** `WaterSwim` and paste `WaterSwim.client.lua` into it.
+4. **StarterPlayer > StarterPlayerScripts** (or StarterCharacterScripts, either works): add a **LocalScript** `WaterSwim` and paste `WaterSwim.client.lua` into it.
 5. Insert a **Part** for the water volume. Size it to the pool or ocean you want. The top face is the water surface and the depth is up to you. Keep it upright: rotating it around Y is fine, tilting it is not.
 6. Give the part the tag **`Water`** (Properties > Tags, or the Tag Editor).
-7. Press Play. The part goes invisible and a wave mesh appears on top of it.
+7. Press Play. The part is replaced by a wave mesh on top and a see-through water body underneath. Going underwater turns on blue fog, tint and blur.
 
 With Rojo: `rojo serve` from this folder (it uses `default.project.json`).
 
