@@ -1,0 +1,20 @@
+{
+  "name": "WaterSystem",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "WaterSystem": { "$path": "src/ReplicatedStorage/WaterSystem" }
+    },
+    "ServerScriptService": {
+      "WaterServer": { "$path": "src/ServerScriptService/WaterServer.server.lua" }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "WaterVisuals": { "$path": "src/StarterPlayerScripts/WaterVisuals.client.lua" }
+      },
+      "StarterCharacterScripts": {
+        "WaterSwim": { "$path": "src/StarterCharacterScripts/WaterSwim.client.lua" }
+      }
+    }
+  }
+}
